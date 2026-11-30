@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
@@ -25,6 +25,11 @@ afterEach(() => {
 })
 
 describe('application data isolation', () => {
+  it('resolves an existing relative data-directory override against the working directory', () => {
+    process.env.DEVTAX_RADAR_DATA_DIR = join('relative', 'data')
+    expect(getAppDataDirectory()).toBe(resolve('relative', 'data'))
+  })
+
   it('honors an explicit test data directory without touching user AppData', () => {
     const root = mkdtempSync(join(tmpdir(), 'devtax-paths-'))
     temporaryDirectories.push(root)

@@ -57,4 +57,18 @@ describe('JSONL discovery root boundary', () => {
     expect(result.files).toEqual([join(nested, 'history.jsonl')])
     expect(result.ioErrors).toBe(0)
   })
+
+  it('preserves the selected root spelling while checking its real directory', async () => {
+    const parent = temporaryDirectory('alias')
+    const source = join(parent, 'source')
+    const alias = join(parent, 'selected-root')
+    mkdirSync(source)
+    writeFileSync(join(source, 'history.jsonl'), '{}\n', 'utf8')
+    directoryLink(source, alias)
+
+    expect(await discoveredFiles(alias)).toEqual({
+      files: [join(alias, 'history.jsonl')],
+      ioErrors: 0,
+    })
+  })
 })

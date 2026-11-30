@@ -22,12 +22,13 @@ export async function* discoverJsonlFiles(
   }
 
   const visited = new Set<string>()
-  yield* walkJsonlFiles(canonicalRoot, canonicalRoot, visited, diagnostics)
+  yield* walkJsonlFiles(canonicalRoot, canonicalRoot, rootDirectory, visited, diagnostics)
 }
 
 async function* walkJsonlFiles(
   directoryPath: string,
   canonicalRoot: string,
+  requestedRoot: string,
   visited: Set<string>,
   diagnostics: AdapterDiagnostics,
 ): AsyncGenerator<string> {
@@ -70,13 +71,17 @@ async function* walkJsonlFiles(
         // Existing directories in the root will be enumerated directly. Read
         // the link text without opening a potentially remote target.
         const target = await readlink(entryPath)
-        if (!pathIsWithin(canonicalRoot, resolve(canonicalDirectory, target)))
+        const absoluteTarget = resolve(canonicalDirectory, target)
+        if (
+          !pathIsWithin(canonicalRoot, absoluteTarget) &&
+          !pathIsWithin(resolve(requestedRoot), absoluteTarget)
+        )
           diagnostics.ioErrors += 1
       } else if (entry.isDirectory()) {
-        yield* walkJsonlFiles(entryPath, canonicalRoot, visited, diagnostics)
+        yield* walkJsonlFiles(entryPath, canonicalRoot, requestedRoot, visited, diagnostics)
       } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.jsonl') {
         diagnostics.filesDiscovered += 1
-        yield entryPath
+        yield join(requestedRoot, relative(canonicalRoot, entryPath))
       }
     }
   } catch {

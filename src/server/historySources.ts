@@ -335,7 +335,10 @@ async function discoverSourceFiles(
   const files: DiscoveredHistoryFile[] = []
   for await (const filePath of discoverJsonlFiles(root, diagnostics)) {
     reportScannedFile()
-    const canonicalFile = await scopedHistoryFile(canonicalRoot, filePath)
+    const canonicalFile = await scopedHistoryFile(
+      canonicalRoot,
+      join(canonicalRoot, relative(root, filePath)),
+    )
     if (!canonicalFile) {
       diagnostics.ioErrors += 1
       continue

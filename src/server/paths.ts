@@ -5,7 +5,7 @@ import { isAbsolute, join, normalize, resolve } from 'node:path'
 
 export function getAppDataDirectory(): string {
   if (process.env.DEVTAX_RADAR_DATA_DIR) {
-    return process.env.DEVTAX_RADAR_DATA_DIR
+    return resolve(process.env.DEVTAX_RADAR_DATA_DIR)
   }
 
   if (platform() === 'win32') {
