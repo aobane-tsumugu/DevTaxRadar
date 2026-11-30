@@ -4,11 +4,13 @@ import { execFileSync } from 'node:child_process'
 import {
   mkdtempSync,
   mkdirSync,
+  linkSync,
   readFileSync,
   writeFileSync,
   existsSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   cpSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,6 +57,28 @@ function fixture() {
   return { root, source, db, review }
 }
 describe('complete database and identity bundle', () => {
+  it('rejects destinations reached through a directory link and linked bundle members', () => {
+    const f = fixture()
+    try {
+      const alias = join(f.root, 'source-alias')
+      symlinkSync(f.source, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(() => createDataBundle(f.source, join(alias, 'unsafe'))).toThrow('新しい保存先')
+      expect(existsSync(join(f.source, 'unsafe'))).toBe(false)
+
+      const bundle = join(f.root, 'bundle')
+      const manifest = createDataBundle(f.source, bundle)
+      const salt = join(bundle, 'identifier-salt')
+      rmSync(salt)
+      linkSync(join(f.source, 'identifier-salt'), salt)
+      expect(() => verifyDataBundle(bundle)).toThrow('リンク')
+      const restored = join(f.root, 'not-published')
+      expect(() => restoreDataBundle(bundle, restored, manifest.schemaHash)).toThrow('リンク')
+      expect(existsSync(restored)).toBe(false)
+    } finally {
+      f.db.close()
+    }
+  })
+
   it('reconnects copied original logs and rescans with the same source, session and project identifiers', () => {
     const root = mkdtempSync(join(tmpdir(), 'devtax-reconnect-scan-'))
     temporary.push(root)

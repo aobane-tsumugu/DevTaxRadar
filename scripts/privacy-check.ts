@@ -1,5 +1,6 @@
 import { containsUnexpectedUuid } from './publicVendorIdentifiers.js'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { containsCredential, privateArtifact } from './privacyPatterns.js'
+import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join, relative } from 'node:path'
 
@@ -8,6 +9,9 @@ const ignoredDirectories = new Set([
   '.git',
   'coverage',
   'node_modules',
+  '.local',
+  '.wrangler',
+  'artifacts',
   // Agent session logs and task reports (briefs, reports, review diffs).
   // Entirely gitignored and never touched by `npm run build`, so nothing
   // here can reach a shipped artifact. Report files legitimately quote
@@ -20,6 +24,8 @@ const textExtensions = new Set([
   '.html',
   '.js',
   '.json',
+  '.jsonl',
+  '.csv',
   '.md',
   '.mjs',
   '.ts',
@@ -36,10 +42,32 @@ const privateNames = (process.env.DEVTAX_PRIVATE_NAMES ?? '')
 const findings: string[] = []
 
 function visit(path: string): void {
-  const stats = statSync(path)
+  const file = relative(root, path).replaceAll('\\', '/')
+  const releaseSurface = /^(?:dist|public|fixtures)(?:\/|$)/.test(file)
+  const stats = lstatSync(path)
+  if (
+    stats.isSymbolicLink() ||
+    (!stats.isDirectory() && !stats.isFile()) ||
+    (releaseSurface && stats.isFile() && stats.nlink > 1)
+  ) {
+    if (releaseSurface)
+      findings.push('A release surface contains a filesystem link or special file.')
+    return
+  }
+  if (
+    releaseSurface &&
+    (privateArtifact.test(file) ||
+      /^((dist|public)\/.*|fixtures\/(?!claude\/synthetic-history\.jsonl$|codex\/2026\/04\/synthetic-session\.jsonl$).*)\.jsonl$/i.test(
+        file,
+      ) ||
+      /(?:^|\/)(?:local-usage|raw-usage|unsanitized-[^/]+)\.json$/i.test(file))
+  ) {
+    findings.push('A release surface contains a forbidden private artifact.')
+    return
+  }
   if (stats.isDirectory()) {
     const name = path.split(/[\\/]/).at(-1)
-    if (name && ignoredDirectories.has(name)) {
+    if (!releaseSurface && name && ignoredDirectories.has(name)) {
       return
     }
     for (const child of readdirSync(path)) {
@@ -52,13 +80,9 @@ function visit(path: string): void {
     return
   }
 
-  const content = readFileSync(path, 'utf8')
-    .replaceAll('\\', '/')
-    .replaceAll(/\/+/g, '/')
-    .toLowerCase()
-  const file = relative(root, path).replaceAll('\\', '/')
-  const releaseSurface =
-    file.startsWith('dist/') || file.startsWith('public/') || file.startsWith('fixtures/')
+  const raw = readFileSync(path, 'utf8')
+  if (containsCredential(raw)) findings.push('Scanned text contains a credential or private key.')
+  const content = raw.replaceAll('\\', '/').replaceAll(/\/+/g, '/').toLowerCase()
   if (content.includes(exactHome)) {
     findings.push(`${file}: contains the current user's home path`)
   }
@@ -69,7 +93,7 @@ function visit(path: string): void {
     }
   }
 
-  if (releaseSurface && /"(prompt|response|sourcecode|absolutePath)"\s*:/.test(content)) {
+  if (releaseSurface && /"(prompt|response|sourcecode|absolutepath)"\s*:/.test(content)) {
     findings.push(`${file}: contains a forbidden raw-content field`)
   }
 
@@ -77,7 +101,7 @@ function visit(path: string): void {
     findings.push(`${file}: contains a UUID-like identifier`)
   }
 
-  if (releaseSurface && /(?:[a-z]:\/users\/[^./\s]+|\/users\/[^./\s]+)\//i.test(content)) {
+  if (releaseSurface && /(?:[a-z]:\/users\/[^./\s]+|\/(?:home|users)\/[^./\s]+)\//i.test(content)) {
     findings.push(`${file}: contains an absolute user-home path`)
   }
 
@@ -90,33 +114,6 @@ function visit(path: string): void {
 }
 
 visit(root)
-
-function findForbiddenArtifacts(path: string): void {
-  const stats = statSync(path)
-  if (stats.isDirectory()) {
-    for (const child of readdirSync(path)) {
-      findForbiddenArtifacts(join(path, child))
-    }
-    return
-  }
-  const file = relative(root, path).replaceAll('\\', '/')
-  if (
-    file.startsWith('.local/') ||
-    /\.(?:db|db-wal|db-shm|sqlite|sqlite3)$/i.test(file) ||
-    /(?:^|\/)(?:local-usage|raw-usage|unsanitized-[^/]+)\.json$/i.test(file)
-  ) {
-    findings.push(`${file}: local/private artifact must not be packaged`)
-  }
-}
-
-for (const surface of ['dist', 'public', 'fixtures']) {
-  const path = join(root, surface)
-  try {
-    findForbiddenArtifacts(path)
-  } catch {
-    // An absent optional output directory is safe.
-  }
-}
 
 if (findings.length > 0) {
   console.error(findings.join('\n'))

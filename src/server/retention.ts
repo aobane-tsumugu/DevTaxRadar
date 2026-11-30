@@ -1,18 +1,20 @@
 import {
-  constants,
-  copyFileSync,
-  existsSync,
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { localDateFromTimestamp } from '../adapters/localTime.js'
+import { openRegularBundleFile as openRegularFile } from './bundleFile.js'
+import { isAbsoluteFilesystemPath } from './paths.js'
 
 // Claude Code deletes transcripts older than cleanupPeriodDays. The key is
 // absent by default, and the documented default is 30 days -- which means a
@@ -24,14 +26,30 @@ export type CleanupPeriod =
   | { status: 'default'; days: number }
   | { status: 'unreadable'; reason: string }
 
-export function readCleanupPeriod(settingsPath: string): CleanupPeriod {
-  if (!existsSync(settingsPath)) {
-    return { status: 'default', days: CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS }
+function settingsFile(settingsPath: string): Buffer | undefined {
+  if (
+    !isAbsoluteFilesystemPath(settingsPath) ||
+    (process.platform === 'win32' && settingsPath.replaceAll('/', '\\').startsWith('\\\\'))
+  )
+    throw new Error('Claude Code settings must be local.')
+  const parent = lstatSync(dirname(settingsPath), { throwIfNoEntry: false })
+  if (parent && !parent.isDirectory()) throw new Error('Linked settings directory.')
+  if (!lstatSync(settingsPath, { throwIfNoEntry: false })) return undefined
+  const fd = openRegularFile(settingsPath)
+  try {
+    if (fstatSync(fd).size > 4 * 1024 * 1024) throw new Error('Settings file too large.')
+    return readFileSync(fd)
+  } finally {
+    closeSync(fd)
   }
+}
 
+export function readCleanupPeriod(settingsPath: string): CleanupPeriod {
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(settingsPath, 'utf8'))
+    const raw = settingsFile(settingsPath)
+    if (!raw) return { status: 'default', days: CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS }
+    parsed = JSON.parse(raw.toString('utf8'))
   } catch {
     return { status: 'unreadable', reason: '設定ファイルのJSONを解析できませんでした。' }
   }
@@ -68,6 +86,12 @@ export function readHistoryAge(rootDirectory: string): HistoryAge {
   // junction pointing at an ancestor would recurse forever. Track resolved
   // paths and visit each real directory once.
   const visited = new Set<string>()
+  let root: string
+  try {
+    root = realpathSync(rootDirectory)
+  } catch {
+    return { fileCount }
+  }
 
   function walk(directory: string): void {
     let resolved: string
@@ -76,25 +100,33 @@ export function readHistoryAge(rootDirectory: string): HistoryAge {
     } catch {
       return
     }
-    if (visited.has(resolved)) return
+    const child = relative(root, resolved)
+    if (
+      isAbsolute(child) ||
+      child === '..' ||
+      child.startsWith('..' + sep) ||
+      visited.has(resolved)
+    )
+      return
     visited.add(resolved)
 
     let entries
     try {
-      entries = readdirSync(directory, { withFileTypes: true })
+      entries = readdirSync(resolved, { withFileTypes: true })
     } catch {
       return
     }
     for (const entry of entries) {
-      const entryPath = join(directory, entry.name)
+      const entryPath = join(resolved, entry.name)
       if (entry.isDirectory()) {
-        walk(entryPath)
+        if (lstatSync(entryPath, { throwIfNoEntry: false })?.isDirectory()) walk(entryPath)
         continue
       }
       if (!entry.isFile() || extname(entry.name).toLowerCase() !== '.jsonl') continue
       let stats
       try {
-        stats = statSync(entryPath)
+        stats = lstatSync(entryPath)
+        if (!stats.isFile() || stats.nlink > 1) continue
       } catch {
         continue
       }
@@ -210,21 +242,26 @@ export function writeCleanupPeriod(
   days: number,
   backupSuffix: string,
 ): RetentionWriteResult {
+  if (!/^[A-Za-z0-9_-]+$/.test(backupSuffix))
+    return { ok: false, reason: 'バックアップ名を作成できませんでした。' }
   const basePath = `${settingsPath}.devtax-backup-${backupSuffix}`
   let backupPath = basePath
   let backupFileName: string | undefined
 
   let existing: Record<string, unknown> = {}
-  if (existsSync(settingsPath)) {
-    let raw: string
-    try {
-      raw = readFileSync(settingsPath, 'utf8')
-    } catch {
-      return { ok: false, reason: '設定ファイルを読み取れませんでした。権限を確認してください。' }
+  let raw: Buffer | undefined
+  try {
+    raw = settingsFile(settingsPath)
+  } catch {
+    return {
+      ok: false,
+      reason: '設定ファイルにリンクがないことと、読み取り権限を確認してください。',
     }
+  }
+  if (raw) {
     let parsed: unknown
     try {
-      parsed = JSON.parse(raw)
+      parsed = JSON.parse(raw.toString('utf8'))
     } catch {
       // Claude Code stops its own cleanup when this file fails to parse, so
       // overwriting a broken file would hide a problem the user needs to fix.
@@ -242,14 +279,12 @@ export function writeCleanupPeriod(
     }
     existing = parsed as Record<string, unknown>
 
-    // COPYFILE_EXCL so a second write in the same second cannot overwrite the
-    // first backup -- that would leave a "backup" of the already-changed file
-    // and destroy the only copy of the original value.
+    // Back up exactly the bytes that were validated, with exclusive creation.
     let created = false
     for (let attempt = 0; attempt < 100 && !created; attempt += 1) {
       backupPath = attempt === 0 ? basePath : `${basePath}-${attempt}`
       try {
-        copyFileSync(settingsPath, backupPath, constants.COPYFILE_EXCL)
+        writeFileSync(backupPath, raw, { flag: 'wx', mode: 0o600 })
         created = true
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') break
@@ -272,26 +307,30 @@ export function writeCleanupPeriod(
   // is not fsync'd: a power loss immediately after the rename can still lose
   // the write. Protecting against that is out of proportion for a settings
   // file that the user can simply set again.
-  const temporaryPath = `${settingsPath}.devtax-tmp-${backupSuffix}`
+  let temporaryDirectory: string | undefined
   try {
     mkdirSync(dirname(settingsPath), { recursive: true })
+    temporaryDirectory = mkdtempSync(join(dirname(settingsPath), '.devtax-tmp-'))
+    const temporaryPath = join(temporaryDirectory, 'settings.json')
     writeFileSync(
       temporaryPath,
       `${JSON.stringify({ ...existing, cleanupPeriodDays: days }, null, 2)}\n`,
-      'utf8',
+      { encoding: 'utf8', flag: 'wx', mode: 0o600 },
     )
     renameSync(temporaryPath, settingsPath)
   } catch {
-    try {
-      rmSync(temporaryPath, { force: true })
-    } catch {
-      // The temp file is already gone, or cannot be removed. Either way the
-      // original is intact, which is what the message below promises.
-    }
     return {
       ok: false,
       reason:
         '設定ファイルへ書き込めませんでした。元のファイルは変更していません。権限とディスクの空き容量を確認してください。',
+    }
+  } finally {
+    if (temporaryDirectory) {
+      try {
+        rmSync(temporaryDirectory, { recursive: true, force: true })
+      } catch {
+        // Cleanup cannot change the outcome of the settings write.
+      }
     }
   }
 

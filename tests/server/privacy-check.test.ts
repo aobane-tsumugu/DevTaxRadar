@@ -65,6 +65,10 @@ describe('release privacy check', () => {
     ],
     ['raw content field', 'fixtures/leak.json', JSON.stringify({ prompt: 'private prompt' }), ''],
     ['database artifact', 'dist/devtax-radar.db', 'sqlite bytes placeholder', ''],
+    ['local logs', 'dist/runtime.log', 'synthetic log entry', ''],
+    ['history export', 'public/history.jsonl', '{}', ''],
+    ['dotenv file', 'public/.env', 'SYNTHETIC=1', ''],
+    ['credential pattern', 'dist/data.json', 'ghp_' + 'A'.repeat(36), ''],
     [
       'configured private project name',
       'dist/index.js',

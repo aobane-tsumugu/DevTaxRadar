@@ -1,13 +1,33 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
+const devPort = 5173
+const apiOrigin = 'http://127.0.0.1:4317'
+const devHosts = new Set([`127.0.0.1:${devPort}`, `localhost:${devPort}`])
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
   server: {
     host: '127.0.0.1',
+    port: devPort,
+    strictPort: true,
     proxy: {
-      '/api': 'http://127.0.0.1:4317',
+      '/api': {
+        target: apiOrigin,
+        changeOrigin: true,
+        configure(proxy) {
+          proxy.on('proxyReq', (outgoing, incoming) => {
+            const { host, origin } = incoming.headers
+            if (host && devHosts.has(host) && origin === `http://${host}`) {
+              outgoing.setHeader('Origin', apiOrigin)
+            } else if (!host || !devHosts.has(host)) {
+              // Preserve a non-local Host so the API rejects reads too.
+              outgoing.setHeader('Host', host ?? '')
+            }
+          })
+        },
+      },
     },
   },
   test: {

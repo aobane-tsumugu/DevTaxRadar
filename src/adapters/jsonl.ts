@@ -1,11 +1,11 @@
 /// <reference types="node" />
 
 import type { Hash } from 'node:crypto'
-import { createReadStream, statSync } from 'node:fs'
-import { opendir, realpath } from 'node:fs/promises'
+import { constants, statSync } from 'node:fs'
+import { lstat, open, opendir, readlink, realpath } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { Transform } from 'node:stream'
-import { extname, isAbsolute, join, relative, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import type { AdapterDiagnostics } from './types.ts'
 
@@ -22,7 +22,7 @@ export async function* discoverJsonlFiles(
   }
 
   const visited = new Set<string>()
-  yield* walkJsonlFiles(rootDirectory, canonicalRoot, visited, diagnostics)
+  yield* walkJsonlFiles(canonicalRoot, canonicalRoot, visited, diagnostics)
 }
 
 async function* walkJsonlFiles(
@@ -54,7 +54,7 @@ async function* walkJsonlFiles(
 
   let directory
   try {
-    directory = await opendir(directoryPath)
+    directory = await opendir(canonicalDirectory)
   } catch {
     diagnostics.ioErrors += 1
     return
@@ -62,8 +62,17 @@ async function* walkJsonlFiles(
 
   try {
     for await (const entry of directory) {
-      const entryPath = join(directoryPath, entry.name)
-      if (entry.isDirectory() || entry.isSymbolicLink()) {
+      const entryPath = join(canonicalDirectory, entry.name)
+      if (
+        entry.isSymbolicLink() ||
+        (entry.isDirectory() && (await lstat(entryPath)).isSymbolicLink())
+      ) {
+        // Existing directories in the root will be enumerated directly. Read
+        // the link text without opening a potentially remote target.
+        const target = await readlink(entryPath)
+        if (!pathIsWithin(canonicalRoot, resolve(canonicalDirectory, target)))
+          diagnostics.ioErrors += 1
+      } else if (entry.isDirectory()) {
         yield* walkJsonlFiles(entryPath, canonicalRoot, visited, diagnostics)
       } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.jsonl') {
         diagnostics.filesDiscovered += 1
@@ -85,7 +94,11 @@ export async function* readJsonlObjects(
   diagnostics: AdapterDiagnostics,
   hash?: Hash,
 ): AsyncGenerator<Record<string, unknown>> {
-  const source = createReadStream(filePath, { flags: 'r' })
+  const source = await openHistoryStream(filePath)
+  if (!source) {
+    diagnostics.ioErrors += 1
+    return
+  }
 
   // A Transform in the pipe chain sees every byte without switching the source
   // into flowing mode, which a bare 'data' listener would do -- that would race
@@ -145,6 +158,32 @@ export async function* readJsonlObjects(
   } finally {
     lines.close()
     source.destroy()
+  }
+}
+
+export async function openHistoryStream(filePath: string) {
+  try {
+    const entry = await lstat(filePath)
+    if (!entry.isFile() || entry.nlink > 1) return undefined
+    const handle = await open(
+      filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    )
+    try {
+      const opened = await handle.stat()
+      if (
+        opened.isFile() &&
+        opened.nlink <= 1 &&
+        entry.dev === opened.dev &&
+        entry.ino === opened.ino
+      )
+        return handle.createReadStream()
+    } catch {
+      // Close the handle on a failed identity check.
+    }
+    await handle.close()
+  } catch {
+    return undefined
   }
 }
 

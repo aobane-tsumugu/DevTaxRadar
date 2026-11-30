@@ -22,7 +22,6 @@ try {
     )
   let result
   if (operation === 'restore') {
-    verifyDataBundle(resolve(source))
     const referenceDirectory = mkdtempSync(join(tmpdir(), 'devtax-schema-reference-'))
     const previousDirectory = process.env.DEVTAX_RADAR_DATA_DIR
     let expected: string

@@ -78,7 +78,7 @@ Claude Code／Codexを使って個人開発している方を想定していま�
 
 ## ローカルで起動
 
-必要環境は**Node.js 24.14以上**です。
+必要環境は**Node.js 24.22.3以上**です。利用するLTS系列の最新セキュリティリリースを使用してください。
 
 ```bash
 git clone https://github.com/aobane-tsumugu/DevTaxRadar.git
@@ -96,7 +96,7 @@ npm run build
 npm start
 ```
 
-[GitHub Releases](https://github.com/aobane-tsumugu/DevTaxRadar/releases)で配布するZIPは依存関係をbundle済みです。Node.js 24.14以上を用意して展開し、ZIP内で次を実行します。`npm install`は不要です。
+[GitHub Releases](https://github.com/aobane-tsumugu/DevTaxRadar/releases)で配布するZIPは依存関係をbundle済みです。Node.js 24.22.3以上を用意して展開し、ZIP内で次を実行します。`npm install`は不要です。
 
 ```bash
 npm start
@@ -400,7 +400,7 @@ node --import tsx scripts/restore-sources.ts apply "C:\DevTax-Restored" "C:\rest
 
 ### Release配布版でのバックアップと復元
 
-Release ZIPを展開したフォルダで、Node.js 24.14以降を使って実行します。npm installやソース環境のtsxは不要です。Windowsの標準保存先は `$env:LOCALAPPDATA\DevTaxRadar`、`DEVTAX_RADAR_DATA_DIR` を指定している場合はそのフォルダです。パスは引用符で囲んでください。
+Release ZIPを展開したフォルダで、Node.js 24.22.3以降を使って実行します。npm installやソース環境のtsxは不要です。Windowsの標準保存先は `$env:LOCALAPPDATA\DevTaxRadar`、`DEVTAX_RADAR_DATA_DIR` を指定している場合はそのフォルダです。パスは引用符で囲んでください。
 
 ```powershell
 npm run data:backup -- create "$env:LOCALAPPDATA\DevTaxRadar" "D:\backup\DevTax-copy"
@@ -448,7 +448,7 @@ CLIで再接続する場合は `npm run data:reconnect -- preview "C:\DevTax-Res
 
 ## 開発に参加する
 
-Issueとプルリクエストを歓迎します。手順と約束ごとは[CONTRIBUTING.md](./CONTRIBUTING.md)にまとめています。変更を送る前に、次を順に実行してください（Node.js 24.14以上）。
+Issueとプルリクエストを歓迎します。手順と約束ごとは[CONTRIBUTING.md](./CONTRIBUTING.md)にまとめています。変更を送る前に、次を順に実行してください（Node.js 24.22.3以上）。
 
 ```bash
 npm ci

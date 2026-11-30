@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -21,6 +29,15 @@ function settingsWith(contents: string): string {
 }
 
 describe('writeCleanupPeriod', () => {
+  it('refuses to read or copy settings linked to a different filename', () => {
+    const path = settingsWith('{"cleanupPeriodDays":30}')
+    const otherFile = join(dirname(path), 'other.json')
+    linkSync(path, otherFile)
+    expect(writeCleanupPeriod(path, 400, '20260802T120000').ok).toBe(false)
+    expect(readdirSync(dirname(path)).sort()).toEqual(['other.json', 'settings.json'])
+    expect(readFileSync(otherFile, 'utf8')).toBe('{"cleanupPeriodDays":30}')
+  })
+
   it('changes only cleanupPeriodDays and keeps every other key', () => {
     const path = settingsWith(
       JSON.stringify({ model: 'opus', permissions: { allow: ['Read'] }, cleanupPeriodDays: 30 }),

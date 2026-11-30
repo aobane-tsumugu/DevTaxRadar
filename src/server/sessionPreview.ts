@@ -1,5 +1,5 @@
-import { createReadStream, existsSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { openHistoryStream } from '../adapters/jsonl.js'
 import type { UsageProvider } from '../adapters/types.ts'
 
 const PREVIEW_LENGTH = 120
@@ -58,9 +58,8 @@ export async function readSessionPreview(
   sourcePath: string,
   provider: UsageProvider,
 ): Promise<string | undefined> {
-  if (!existsSync(sourcePath)) return undefined
-
-  const stream = createReadStream(sourcePath, { encoding: 'utf8' })
+  const stream = await openHistoryStream(sourcePath)
+  if (!stream) return undefined
   const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY })
   try {
     for await (const line of lines) {
@@ -108,7 +107,7 @@ export async function readSessionPreview(
  * synthetic/edge case, not normal use.
  */
 function containsUnquotablePath(workingDirectory: string): boolean {
-  return workingDirectory.includes('"')
+  return /["\x60$%!\r\n]/.test(workingDirectory)
 }
 
 export function buildResumeCommand(

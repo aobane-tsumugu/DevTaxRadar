@@ -31,6 +31,25 @@ export function getDefaultHistoryPaths(): { claude: string; codex: string } {
   }
 }
 
+/** Accept ordinary absolute paths, including SMB shares, without Win32 device aliases or streams. */
+export function isAbsoluteFilesystemPath(value: string): boolean {
+  // oxlint-disable-next-line eslint/no-control-regex -- Control characters are invalid input.
+  if (!isAbsolute(value) || /[\u0000-\u001f]/.test(value)) return false
+  if (process.platform !== 'win32') return true
+  const path = value.replaceAll('/', '\\')
+  const drive = /^[a-z]:\\/i.exec(path)
+  if (!drive && !/^\\\\[^\\]+\\[^\\]+/.test(path)) return false
+  const components = path.slice(drive?.[0].length ?? 2).split('\\')
+  if (!drive && /^(?:ipc\$|print\$|pipe|mailslot)$/i.test(components[1])) return false
+  return components.every(
+    (part) =>
+      part === '.' ||
+      part === '..' ||
+      (!/[:<>|?*"]|[ .]$/.test(part) &&
+        !/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i.test(part)),
+  )
+}
+
 /**
  * Converts a user-selected local, UNC, or OS-mounted history root into the
  * exact absolute path DevTax will read. Share authentication and mounting stay
@@ -38,7 +57,7 @@ export function getDefaultHistoryPaths(): { claude: string; codex: string } {
  */
 export function normalizeHistoryRoot(root: string): string {
   const trimmed = root.trim()
-  if (!trimmed || !isAbsolute(trimmed)) {
+  if (!isAbsoluteFilesystemPath(trimmed)) {
     throw new Error('履歴フォルダには絶対パスを指定してください。')
   }
   return normalize(resolve(trimmed))

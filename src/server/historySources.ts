@@ -4,8 +4,8 @@ import type { FileCapture } from '../accounting/observationRecord.js'
 import { createHmac } from 'node:crypto'
 import { applyRestoreSources } from './restoreSources.js'
 import { getAppDataDirectory } from './paths.js'
-import { opendir, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { lstat, opendir, realpath } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { selectCodexFileContributions } from '../core/codexFileSelection.js'
 
 import {
@@ -45,7 +45,12 @@ import {
   type HistorySource,
   type HistorySourceInput,
 } from './database.js'
-import { getIdentifierSalt, normalizeHistoryRoot, restoreRequiresReconnect } from './paths.js'
+import {
+  getIdentifierSalt,
+  isAbsoluteFilesystemPath,
+  normalizeHistoryRoot,
+  restoreRequiresReconnect,
+} from './paths.js'
 import { aggregateSessions, type AggregationDiagnostics } from './sessionAggregation.js'
 import { beginScan, finishScan, reportScannedFile } from './scanProgress.js'
 
@@ -96,6 +101,8 @@ export async function probeHistoryRoot(
   root: string,
   timeoutMilliseconds = 3_000,
 ): Promise<{ availability: HistorySourceAvailability; reason?: 'not_found' | 'not_readable' }> {
+  if (!isAbsoluteFilesystemPath(root))
+    return { availability: 'unavailable', reason: 'not_readable' }
   let timer: NodeJS.Timeout | undefined
   const probe = opendir(root)
     .then(async (directory) => {
@@ -229,6 +236,7 @@ function addDiagnostics(
 
 type DiscoveredHistoryFile = {
   path: string
+  canonicalRoot: string
   fileKey: string
   byteSize: number
   fileMtime: string
@@ -247,6 +255,46 @@ function adapterSignature(provider: UsageProvider): AdapterSignature {
 function pathIsWithin(canonicalRoot: string, candidate: string): boolean {
   const child = relative(canonicalRoot, candidate)
   return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`))
+}
+
+async function scopedHistoryFile(canonicalRoot: string, file: string): Promise<string | undefined> {
+  try {
+    if (!pathIsWithin(canonicalRoot, file)) return undefined
+    const parents = relative(canonicalRoot, file).split(sep).slice(0, -1)
+    let parent = canonicalRoot
+    for (const part of parents) {
+      parent = join(parent, part)
+      if (!(await lstat(parent)).isDirectory()) return undefined
+    }
+    const entry = await lstat(file)
+    if (!entry.isFile() || entry.nlink > 1) return undefined
+    const canonicalFile = await realpath(file)
+    if (
+      !pathIsWithin(canonicalRoot, canonicalFile) ||
+      extname(canonicalFile).toLowerCase() !== '.jsonl'
+    )
+      return undefined
+    return canonicalFile
+  } catch {
+    return undefined
+  }
+}
+
+export async function scopedLocalHistoryFile(provider: UsageProvider, file: string) {
+  if (restoreRequiresReconnect() || !isAbsoluteFilesystemPath(file)) return undefined
+  const source = getHistorySources().find((row) => row.id === 'local-' + provider && row.enabled)
+  if (!source) return undefined
+  for (const { root } of sourceRoots(source)) {
+    if (!isAbsoluteFilesystemPath(root)) continue
+    const canonicalRoot = await realpath(root).catch(() => undefined)
+    if (canonicalRoot && (pathIsWithin(root, file) || pathIsWithin(canonicalRoot, file))) {
+      const scoped = await scopedHistoryFile(
+        canonicalRoot,
+        pathIsWithin(canonicalRoot, file) ? file : join(canonicalRoot, relative(root, file)),
+      )
+      if (scoped) return scoped
+    }
+  }
 }
 
 function canonicalRelativeIdentity(
@@ -287,15 +335,13 @@ async function discoverSourceFiles(
   const files: DiscoveredHistoryFile[] = []
   for await (const filePath of discoverJsonlFiles(root, diagnostics)) {
     reportScannedFile()
-    let canonicalFile: string
-    try {
-      canonicalFile = await realpath(filePath)
-    } catch {
+    const canonicalFile = await scopedHistoryFile(canonicalRoot, filePath)
+    if (!canonicalFile) {
       diagnostics.ioErrors += 1
       continue
     }
     const relativeIdentity = canonicalRelativeIdentity(canonicalRoot, canonicalFile)
-    const snapshot = readFileSnapshot(filePath)
+    const snapshot = readFileSnapshot(canonicalFile)
     if (!relativeIdentity || !snapshot) {
       // The walk has already shown this entry to be a JSONL file. If it cannot
       // now be canonicalized or stat'ed, committing deletions would risk
@@ -304,7 +350,8 @@ async function discoverSourceFiles(
       continue
     }
     files.push({
-      path: filePath,
+      path: canonicalFile,
+      canonicalRoot,
       fileKey: opaqueFileKey(cacheSalt, identityPrefix + relativeIdentity),
       sourceRank,
       byteSize: snapshot.byteSize,
@@ -506,12 +553,17 @@ async function readSourceIncrementally(
       continue
     }
 
-    const parsed = await readOneHistoryFile(source.provider, file.path, adapterOptions)
+    // A writable share may change after discovery. Check again at the read boundary.
+    const scopedPath = await scopedHistoryFile(file.canonicalRoot, file.path)
+    const parsed = scopedPath
+      ? await readOneHistoryFile(source.provider, scopedPath, adapterOptions)
+      : undefined
+    if (!parsed) diagnostics.ioErrors += 1
     addDiagnostics(
       diagnostics as unknown as Record<string, number>,
-      parsed.diagnostics as unknown as Record<string, number>,
+      (parsed?.diagnostics ?? {}) as Record<string, number>,
     )
-    if (parsed.state === 'io_error') {
+    if (!parsed || parsed.state === 'io_error') {
       return {
         events: [],
         diagnostics,

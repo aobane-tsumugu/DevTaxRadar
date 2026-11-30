@@ -1,14 +1,15 @@
 import { containsUnexpectedUuid } from './publicVendorIdentifiers.js'
+import { containsCredential, privateArtifact } from './privacyPatterns.js'
 import { execFileSync } from 'node:child_process'
 import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -109,7 +110,7 @@ writeFileSync(
   [
     'DevTax',
     '',
-    '1. Install Node.js 24.14 or later.',
+    '1. Install Node.js 24.22.3 LTS or a supported newer security release.',
     '2. Open a terminal in this directory.',
     '3. Run: npm start',
     '4. Open: http://127.0.0.1:4317',
@@ -169,10 +170,13 @@ function listFiles(directory: string): string[] {
   const files: string[] = []
   for (const entry of readdirSync(directory).sort()) {
     const absolute = join(directory, entry)
-    if (statSync(absolute).isDirectory()) {
+    const entryType = lstatSync(absolute)
+    if (entryType.isDirectory()) {
       files.push(...listFiles(absolute))
-    } else {
+    } else if (entryType.isFile()) {
       files.push(absolute)
+    } else {
+      throw new Error('A release entry is a filesystem link or special file.')
     }
   }
   return files
@@ -204,7 +208,7 @@ function inspectReleaseTree(directory: string): void {
 
   for (const file of listFiles(directory)) {
     const name = relative(directory, file).replaceAll('\\', '/')
-    if (forbiddenName.test(name)) {
+    if (forbiddenName.test(name) || privateArtifact.test(name)) {
       findings.push(`${name}: forbidden private artifact`)
       continue
     }
@@ -219,12 +223,11 @@ function inspectReleaseTree(directory: string): void {
       findings.push(`${name}: file type is not allowlisted`)
       continue
     }
-    const content = readFileSync(file, 'utf8')
-      .replaceAll('\\', '/')
-      .replaceAll(/\/+/g, '/')
-      .toLowerCase()
+    const raw = readFileSync(file, 'utf8')
+    const content = raw.replaceAll('\\', '/').replaceAll(/\/+/g, '/').toLowerCase()
     if (
       content.includes(home) ||
+      containsCredential(raw) ||
       forbiddenRawField.test(content) ||
       containsUnexpectedUuid(content, name) ||
       userHome.test(content)

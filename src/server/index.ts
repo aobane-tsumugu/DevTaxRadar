@@ -2,7 +2,7 @@ import { OriginalChargesConflict } from './originalChargesRepository.js'
 import { ActivityLedgerConflict } from './activityLedgerRepository.js'
 import { readProductTimeline } from './productTimeline.js'
 import { existsSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyReply } from 'fastify'
 import { z } from 'zod'
@@ -11,6 +11,7 @@ import { datasetIdentity } from './datasetIdentity.js'
 import {
   createDataBundle,
   databaseSchemaHash,
+  isTransferDestinationOutside,
   restoreDataBundle,
   verifyDataBundle,
 } from './dataBundle.js'
@@ -45,6 +46,7 @@ import {
   getDefaultHistoryPaths,
   getIdentifierSalt,
   normalizeHistoryRoot,
+  isAbsoluteFilesystemPath,
   restoreRequiresReconnect,
 } from './paths.js'
 import {
@@ -63,15 +65,34 @@ import {
   removeConfiguredHistorySource,
   scanHistorySources,
   testHistorySource,
+  scopedLocalHistoryFile,
   updateConfiguredHistorySource,
 } from './historySources.js'
 
 const host = '127.0.0.1'
 const port = Number(process.env.PORT ?? 4317)
 let startupScanPending = automaticSourceScanEnabled()
-const app = Fastify({ logger: true, bodyLimit: 64 * 1024 })
-app.addHook('preHandler', createLoopbackHostGuard(port))
-app.addHook('preHandler', protectMutation)
+const app = Fastify({ logger: true, disableRequestLogging: true, bodyLimit: 64 * 1024 })
+app.addHook('onRequest', async (_request, reply) => {
+  reply
+    .header('Cache-Control', 'no-store')
+    .header('Cross-Origin-Resource-Policy', 'same-origin')
+    .header('Referrer-Policy', 'no-referrer')
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('X-Frame-Options', 'DENY')
+})
+app.addHook('onRequest', createLoopbackHostGuard(port))
+app.addHook('onRequest', protectMutation)
+app.setErrorHandler((error, _request, reply) => {
+  const failure = error as { statusCode?: number; code?: string }
+  const status = failure.statusCode
+  if (status && status >= 400 && status < 500)
+    return reply
+      .code(status)
+      .send({ error: failure.code?.startsWith('FST_ERR_') ? failure.code : 'invalid_request' })
+  app.log.error('A local request failed.')
+  return reply.code(500).send({ error: 'internal_error' })
+})
 registerBalanceRoutes(app, getDatabase)
 registerObservationRoutes(app, getDatabase)
 
@@ -198,37 +219,30 @@ app.get('/api/sessions/detail', async (request, reply) => {
   ])
   const reference = getSessionReference(parsed.data.provider, parsed.data.sessionKey, localSourceId)
   if (!reference) return { available: false }
-  const transcriptExists = existsSync(reference.sourcePath)
+  const transcriptPath = await scopedLocalHistoryFile(parsed.data.provider, reference.sourcePath)
+  const transcriptExists = transcriptPath !== undefined
   return {
     available: true,
     transcriptExists,
-    preview: transcriptExists
-      ? await readSessionPreview(reference.sourcePath, parsed.data.provider)
-      : undefined,
-    resume: transcriptExists
-      ? buildResumeCommand(
-          parsed.data.provider,
-          reference.nativeSessionId,
-          reference.workingDirectory,
-          existsSync(reference.workingDirectory),
-        )
-      : undefined,
+    preview: transcriptPath && (await readSessionPreview(transcriptPath, parsed.data.provider)),
+    resume:
+      transcriptExists && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(reference.nativeSessionId)
+        ? buildResumeCommand(
+            parsed.data.provider,
+            reference.nativeSessionId,
+            reference.workingDirectory,
+            isAbsoluteFilesystemPath(reference.workingDirectory) &&
+              !reference.workingDirectory.replaceAll('/', '\\').startsWith('\\\\') &&
+              existsSync(reference.workingDirectory),
+          )
+        : undefined,
   }
 })
 app.get('/api/config', async () => getConfiguration())
 
-const transferPathSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(4096)
-  .refine((value) => isAbsolute(value), {
-    message: '絶対パスを指定してください。',
-  })
-const insideOrSame = (root: string, candidate: string) => {
-  const result = relative(resolve(root), resolve(candidate))
-  return result === '' || (result !== '..' && !result.startsWith('..' + sep) && !isAbsolute(result))
-}
+const transferPathSchema = z.string().trim().min(1).max(4096).refine(isAbsoluteFilesystemPath, {
+  message: '絶対パスを指定してください。',
+})
 function transferError(error: unknown, reply: FastifyReply) {
   return reply.code(409).send({
     error: 'data_transfer_failed',
@@ -242,12 +256,9 @@ app.post('/api/data-transfer/backup', async (request, reply) => {
       .code(400)
       .send({ error: 'invalid_request', message: 'バックアップ先の絶対パスを確認してください。' })
   const dataDirectory = getAppDataDirectory()
-  if (insideOrSame(dataDirectory, parsed.data.destination))
-    return reply.code(400).send({
-      error: 'invalid_destination',
-      message: '現在のDevTaxデータフォルダの外に、新しいバックアップ先を指定してください。',
-    })
   try {
+    if (!isTransferDestinationOutside(dataDirectory, parsed.data.destination))
+      return reply.code(400).send({ error: 'invalid_destination' })
     // The salt is otherwise created by the first history scan; a PC that never scanned can still move.
     getIdentifierSalt()
     const manifest = createDataBundle(dataDirectory, parsed.data.destination)
@@ -297,21 +308,17 @@ app.post('/api/data-transfer/restore', async (request, reply) => {
       message: 'バックアップ元と新しい復元先の絶対パスを確認してください。',
     })
   const dataDirectory = getAppDataDirectory()
-  if (insideOrSame(dataDirectory, parsed.data.destination))
-    return reply.code(400).send({
-      error: 'invalid_destination',
-      message: '現在のDevTaxデータフォルダとは別の、新しい復元先を指定してください。',
-    })
-  if (insideOrSame(parsed.data.bundle, parsed.data.destination))
-    return reply.code(400).send({
-      error: 'invalid_destination',
-      message: 'バックアップフォルダの外に、新しい復元先を指定してください。',
-    })
   try {
+    if (
+      !isTransferDestinationOutside(dataDirectory, parsed.data.destination) ||
+      !isTransferDestinationOutside(parsed.data.bundle, parsed.data.destination)
+    )
+      return reply.code(400).send({ error: 'invalid_destination' })
     const manifest = restoreDataBundle(
       parsed.data.bundle,
       parsed.data.destination,
       databaseSchemaHash(getDatabase()),
+      dataDirectory,
     )
     return {
       restored: true as const,
@@ -603,6 +610,10 @@ try {
         startupScanPending = false
       })
 } catch (error) {
-  app.log.error(error)
+  app.log.error(
+    (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+      ? 'The local DevTax port is already in use.'
+      : 'DevTax could not open its local database or start the server.',
+  )
   process.exitCode = 1
 }

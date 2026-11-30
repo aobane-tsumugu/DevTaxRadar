@@ -1,7 +1,7 @@
 {
   "name": "devtax-radar",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Allocate Claude Code and Codex subscriptions to explainable product costs.",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=24.14.0"
+    "node": ">=24.22.3"
   },
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",

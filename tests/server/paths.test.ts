@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   getAppDataDirectory,
   historyRootKey,
+  isAbsoluteFilesystemPath,
   normalizeHistoryRoot,
 } from '../../src/server/paths.ts'
 
@@ -43,5 +44,20 @@ describe('history source path validation', () => {
   it.runIf(process.platform === 'win32')('folds Windows path case for duplicate detection', () => {
     expect(historyRootKey('C:\\Shared\\Claude')).toBe(historyRootKey('c:\\shared\\claude'))
     expect(normalizeHistoryRoot('\\\\server\\share\\claude')).toBe('\\\\server\\share\\claude')
+  })
+
+  it.runIf(process.platform === 'win32')('rejects drive-relative, device and stream paths', () => {
+    for (const path of [
+      'C:relative',
+      '\\relative',
+      '\\\\?\\C:\\folder',
+      '\\\\.\\NUL',
+      '\\\\server\\IPC$\\test',
+      'C:\\folder\\NUL.txt',
+      'C:\\folder\\file:stream',
+      'C:\\folder.\\file',
+    ]) {
+      expect(isAbsoluteFilesystemPath(path)).toBe(false)
+    }
   })
 })
